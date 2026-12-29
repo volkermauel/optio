@@ -337,8 +337,9 @@ const MIGRATED_ROUTES: MigratedRoute[] = [
   { method: "get", path: "/api/analytics/costs" },
 
   // Phase 7 — setup, secrets, optio, cluster (28 routes)
-  // setup.ts (12)
+  // setup.ts (13)
   { method: "get", path: "/api/setup/status" },
+  { method: "get", path: "/api/setup/steps" },
   { method: "post", path: "/api/setup/validate/github-token" },
   { method: "post", path: "/api/setup/validate/gitlab-token" },
   { method: "post", path: "/api/setup/validate/aws-credentials" },
@@ -445,8 +446,9 @@ describe("OpenAPI spec — migrated routes are fully documented", () => {
     // pickable-secrets route, 4 model-provider routes and 2 work-defaults
     // routes → 178. Then the two task PR routes (attach / stop tracking) → 180.
     // Then the Work resource (list, create, get, save, delete, runs,
-    // triggers ×4) → 190.
-    expect(MIGRATED_ROUTES).toHaveLength(190);
+    // triggers ×4) → 190. Then the setup-steps admin route (public/status
+    // payload split, ARTEX F81) → 191.
+    expect(MIGRATED_ROUTES).toHaveLength(191);
   });
 
   it("components.schemas contains the Task domain types", () => {
