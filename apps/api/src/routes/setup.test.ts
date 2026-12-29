@@ -59,12 +59,50 @@ async function buildTestApp(user?: { workspaceRole: string } | null): Promise<Fa
   });
 }
 
-describe("GET /api/setup/status", () => {
+describe("GET /api/setup/status (public)", () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    app = await buildTestApp();
+    // Unauthenticated caller — the endpoint is public and must answer with
+    // the minimal payload regardless.
+    app = await buildTestApp(null);
+  });
+
+  it("returns only isSetUp — no steps, no credential flags (ARTEX F81)", async () => {
+    mockListSecrets.mockResolvedValue([
+      { name: "ANTHROPIC_API_KEY" },
+      { name: "OPENAI_API_KEY" },
+      { name: "GITHUB_TOKEN" },
+      { name: "CODEX_APP_SERVER_URL" },
+      { name: "COPILOT_GITHUB_TOKEN" },
+      { name: "GEMINI_API_KEY" },
+      { name: "CURSOR_API_KEY" },
+    ]);
+    mockRetrieveSecret.mockRejectedValue(new Error("not found"));
+    mockCheckRuntimeHealth.mockResolvedValue(true);
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/status" });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(Object.keys(body).sort()).toEqual(["isSetUp"]);
+    expect(body.isSetUp).toBe(true);
+    expect(body.steps).toBeUndefined();
+  });
+
+  it("gives percent-encoded paths the same minimal payload (ARTEX F81 residual)", async () => {
+    mockListSecrets.mockResolvedValue([{ name: "ANTHROPIC_API_KEY" }, { name: "GITHUB_TOKEN" }]);
+    mockRetrieveSecret.mockRejectedValue(new Error("not found"));
+    mockCheckRuntimeHealth.mockResolvedValue(true);
+
+    for (const url of ["/api/%73etup/status", "/api/setup/%73tatus", "/%61pi/setup/status"]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode, url).toBe(200);
+      const body = res.json();
+      expect(Object.keys(body).sort(), url).toEqual(["isSetUp"]);
+      expect(body.isSetUp, url).toBe(true);
+    }
   });
 
   it("returns fully set up when all keys exist and runtime is healthy", async () => {
@@ -75,12 +113,7 @@ describe("GET /api/setup/status", () => {
     const res = await app.inject({ method: "GET", url: "/api/setup/status" });
 
     expect(res.statusCode).toBe(200);
-    const body = res.json();
-    expect(body.isSetUp).toBe(true);
-    expect(body.steps.runtime.done).toBe(true);
-    expect(body.steps.gitToken.done).toBe(true);
-    expect(body.steps.anthropicKey.done).toBe(true);
-    expect(body.steps.anyAgentKey.done).toBe(true);
+    expect(res.json().isSetUp).toBe(true);
   });
 
   it("returns fully set up when using GitLab token", async () => {
@@ -91,10 +124,7 @@ describe("GET /api/setup/status", () => {
     const res = await app.inject({ method: "GET", url: "/api/setup/status" });
 
     expect(res.statusCode).toBe(200);
-    const body = res.json();
-    expect(body.isSetUp).toBe(true);
-    expect(body.steps.gitToken.done).toBe(true);
-    expect(body.steps.anthropicKey.done).toBe(true);
+    expect(res.json().isSetUp).toBe(true);
   });
 
   it("returns not set up when no agent key exists", async () => {
@@ -106,7 +136,6 @@ describe("GET /api/setup/status", () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().isSetUp).toBe(false);
-    expect(res.json().steps.anyAgentKey.done).toBe(false);
   });
 
   it("stays set up when runtime is unhealthy but keys exist", async () => {
@@ -117,7 +146,6 @@ describe("GET /api/setup/status", () => {
     const res = await app.inject({ method: "GET", url: "/api/setup/status" });
 
     expect(res.json().isSetUp).toBe(true);
-    expect(res.json().steps.runtime.done).toBe(false);
   });
 
   it("detects OAuth token mode", async () => {
@@ -134,14 +162,14 @@ describe("GET /api/setup/status", () => {
     const res = await app.inject({ method: "GET", url: "/api/setup/status" });
 
     expect(res.json().isSetUp).toBe(true);
-    expect(res.json().steps.anyAgentKey.done).toBe(true);
   });
 
   it("detects OAuth token mode by name when CLAUDE_AUTH_MODE cannot be decrypted", async () => {
-    // Regression: public setup/status has no req.user context, so it can't
-    // build the AAD that workspace-scoped CLAUDE_AUTH_MODE rows need.
-    // The endpoint must infer the mode from CLAUDE_CODE_OAUTH_TOKEN's presence
-    // in the secret names rather than calling retrieveSecret.
+    // Regression: the status computation has no req.user context on the public
+    // endpoint, so it can't build the AAD that workspace-scoped
+    // CLAUDE_AUTH_MODE rows need. It must infer the mode from
+    // CLAUDE_CODE_OAUTH_TOKEN's presence in the secret names rather than
+    // calling retrieveSecret.
     mockListSecrets.mockResolvedValue([
       { name: "GITHUB_TOKEN" },
       { name: "CLAUDE_AUTH_MODE" },
@@ -153,7 +181,6 @@ describe("GET /api/setup/status", () => {
     const res = await app.inject({ method: "GET", url: "/api/setup/status" });
 
     expect(res.json().isSetUp).toBe(true);
-    expect(res.json().steps.anyAgentKey.done).toBe(true);
   });
 
   it("detects Codex app-server mode by name when CODEX_AUTH_MODE cannot be decrypted", async () => {
@@ -168,8 +195,6 @@ describe("GET /api/setup/status", () => {
     const res = await app.inject({ method: "GET", url: "/api/setup/status" });
 
     expect(res.json().isSetUp).toBe(true);
-    expect(res.json().steps.codexAppServer.done).toBe(true);
-    expect(res.json().steps.anyAgentKey.done).toBe(true);
   });
 
   it("detects Gemini Vertex AI mode by name when GEMINI_AUTH_MODE cannot be decrypted", async () => {
@@ -184,8 +209,97 @@ describe("GET /api/setup/status", () => {
     const res = await app.inject({ method: "GET", url: "/api/setup/status" });
 
     expect(res.json().isSetUp).toBe(true);
-    expect(res.json().steps.geminiKey.done).toBe(true);
+  });
+});
+
+describe("GET /api/setup/steps (setup admin only)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("returns the full payload — isSetUp plus every step flag — to a workspace admin", async () => {
+    const app = await buildTestApp({ workspaceRole: "admin" });
+    mockListSecrets.mockResolvedValue([
+      { name: "ANTHROPIC_API_KEY" },
+      { name: "OPENAI_API_KEY" },
+      { name: "GITHUB_TOKEN" },
+      { name: "CODEX_APP_SERVER_URL" },
+      { name: "COPILOT_GITHUB_TOKEN" },
+      { name: "OPENCODE_DEFAULT_BASE_URL" },
+      { name: "GEMINI_API_KEY" },
+      { name: "CURSOR_API_KEY" },
+    ]);
+    mockRetrieveSecret.mockRejectedValue(new Error("not found"));
+    mockCheckRuntimeHealth.mockResolvedValue(true);
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/steps" });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.isSetUp).toBe(true);
+    expect(body.steps.runtime.done).toBe(true);
+    expect(body.steps.gitToken.done).toBe(true);
+    expect(body.steps.anthropicKey.done).toBe(true);
+    expect(body.steps.openaiKey.done).toBe(true);
+    expect(body.steps.codexAppServer.done).toBe(true);
+    expect(body.steps.copilotToken.done).toBe(true);
+    expect(body.steps.opencodeConfigured.done).toBe(true);
+    expect(body.steps.geminiKey.done).toBe(true);
+    expect(body.steps.cursorKey.done).toBe(true);
+    expect(body.steps.anyAgentKey.done).toBe(true);
+  });
+
+  it("reports the runtime step independently of isSetUp", async () => {
+    const app = await buildTestApp({ workspaceRole: "admin" });
+    mockListSecrets.mockResolvedValue([{ name: "ANTHROPIC_API_KEY" }, { name: "GITHUB_TOKEN" }]);
+    mockRetrieveSecret.mockRejectedValue(new Error("not found"));
+    mockCheckRuntimeHealth.mockResolvedValue(false);
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/steps" });
+
+    expect(res.json().isSetUp).toBe(true);
+    expect(res.json().steps.runtime.done).toBe(false);
+  });
+
+  it("keeps by-name mode detection when scoped secrets cannot be decrypted (#319)", async () => {
+    const app = await buildTestApp({ workspaceRole: "admin" });
+    mockListSecrets.mockResolvedValue([
+      { name: "GITHUB_TOKEN" },
+      { name: "CLAUDE_AUTH_MODE" },
+      { name: "CLAUDE_CODE_OAUTH_TOKEN" },
+    ]);
+    mockRetrieveSecret.mockRejectedValue(new Error("decrypt failed: AAD mismatch"));
+    mockCheckRuntimeHealth.mockResolvedValue(true);
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/steps" });
+
+    expect(res.json().isSetUp).toBe(true);
     expect(res.json().steps.anyAgentKey.done).toBe(true);
+  });
+
+  it("refuses unauthenticated callers with 401", async () => {
+    const app = await buildTestApp(null);
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/steps" });
+
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("refuses non-admin members with 403", async () => {
+    const app = await buildTestApp({ workspaceRole: "member" });
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/steps" });
+
+    expect(res.statusCode).toBe(403);
+  });
+
+  it("refuses percent-encoded paths just the same — no encoding bypass", async () => {
+    const app = await buildTestApp(null);
+
+    for (const url of ["/api/%73etup/steps", "/api/setup/%73teps"]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode, url).toBe(401);
+    }
   });
 });
 
